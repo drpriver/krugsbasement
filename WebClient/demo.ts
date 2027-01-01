@@ -1,5 +1,5 @@
 //
-// Copyright © 2021-2026, David Priver <david@davidpriver.com>
+// Copyright © 2021-2027, David Priver <david@davidpriver.com>
 //
 
 "use strict";
@@ -370,6 +370,8 @@ let _clockeventid = 0;
 let SOCKET = {
     emit: do_emit,
     on: do_on,
+    filterBuffered: function(_pred:(msg:any[])=>boolean):void{
+    },
     emitBuffered: function():void{
     },
     connected: false,

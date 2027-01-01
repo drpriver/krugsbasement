@@ -1,12 +1,4 @@
---prefer-binary
+-r requirements.txt
 pillow
 packrect
-pydndc>=0.29.3
 mypy>=1.19
-flask
-gevent
-flask-socketio
-wtforms
-flask-wtf
-git+https://github.com/maxcountryman/flask-login.git#egg=Flask-Login
-email-validator

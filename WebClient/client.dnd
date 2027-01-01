@@ -1,20 +1,18 @@
 ::comment
-  Copyright © 2021-2026, David Priver <david@davidpriver.com>
+  Copyright © 2021-2027, David Priver <david@davidpriver.com>
 ::comment
   This is the actual file that makes the webclient.
 ::import
   dungeon.dnd
-::script #noinline
-  /js/socket.io.js
 ::script #import
   settings.js
-  conn.js
+  ../Generated/conn.js
 ::script #noinline #id(js)
   /js/client.min.js
 ::css #noinline #id(css)
   /js/dungeon.css
 ::js
-  const VERSION = 40;
+  const VERSION = 41;
   for(let id of ['js', 'css']){
     ctx.select_nodes({id})[0].children[0].header += `?v=${VERSION}`
   }

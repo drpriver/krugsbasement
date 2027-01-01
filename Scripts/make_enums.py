@@ -1,5 +1,5 @@
 #
-# Copyright © 2021-2026, David Priver <david@davidpriver.com>
+# Copyright © 2021-2027, David Priver <david@davidpriver.com>
 #
 from __future__ import annotations
 
@@ -470,11 +470,8 @@ def make_python(filename:str, infos: List[Info]) -> Tuple[str, str]:
 
     fp = io.StringIO()
     p('from __future__ import annotations')
-    p('from typing import Callable, Union, Dict, Type, Optional, Any, Mapping, overload, Literal, List')
-    p('JSType = Union[str, int, float, dict, list, tuple, Mapping]')
+    p('from typing import Callable, List, Literal, Protocol, overload')
     p('from Server.WebDnD.messages import *')
-    # p('def emit(event:Union[str,int], *args:JSType, **kwargs:JSType) -> None:
-    # p('    ...
     for info in infos:
         if not isinstance(info, MsgInfo): continue
         if info.name != 'FromClientMsg': continue
@@ -488,15 +485,10 @@ def make_python(filename:str, infos: List[Info]) -> Tuple[str, str]:
                 c = f'Callable[[Callable[[{v}], None]], Callable[[{v}], None]]'
             p(f'{k}_T =', c)
     p('')
-    p('class SocketIO:')
-    p('    server: Any')
-    p('    def run(self, *args:Any, **kwargs:Any) -> Any:')
-    p('        ...')
-    p('    def __init__(self, *args:Any, **kwargs:Any) -> None:')
-    p('        ...')
+    p('class OnFunc(Protocol):')
     for s in ['connect', 'disconnect']:
         p(' '*3, '@overload')
-        p(' '*3, f'def on(self, key:Literal[{s!r}]) ->Callable[[Callable[[], None]], Callable[[], None]]:')
+        p(' '*3, f'def __call__(self, key:Literal[{s!r}]) -> Callable[[Callable[[], None]], Callable[[], None]]:')
         p(' '*7, '...')
     for info in infos:
         if not isinstance(info, MsgInfo): continue
@@ -505,23 +497,22 @@ def make_python(filename:str, infos: List[Info]) -> Tuple[str, str]:
             if isinstance(it, Comment): continue
             k, _, _, _ = it
             p(' '*3, '@overload')
-            p(' '*3,  f'def on(self, key:Literal[FromClient.{k}]) -> {k}_T:')
+            p(' '*3,  f'def __call__(self, key:Literal[FromClient.{k}]) -> {k}_T:')
             p(' '*7, '...')
     p('')
-    p('def join_room(room:str, sid:Optional[str]=None, namespace:Optional[str]=None)->None: ...')
-    p('def disconnect() -> None: ...')
+    p('class EmitFunc(Protocol):')
     for info in infos:
         if not isinstance(info, MsgInfo): continue
         if info.name != 'ToClientMsg': continue
         for it in info.items:
             if isinstance(it, Comment): continue
             k, v, _, _ = it
-            p('@overload')
+            p(' '*3, '@overload')
             if v == 'void':
-                p(f'def emit(event:Literal[ToClient.{k}], **kwargs:Any) -> None:')
+                p(' '*3, f'def __call__(self, event:Literal[ToClient.{k}], *, to:str|None=None, include_self:bool=True) -> None:')
             else:
-                p(f'def emit(event:Literal[ToClient.{k}], arg:{convert_type(v)}, **kwargs:Any) -> None:')
-            p(' '*3, '...')
+                p(' '*3, f'def __call__(self, event:Literal[ToClient.{k}], arg:{convert_type(v)}, *, to:str|None=None, include_self:bool=True) -> None:')
+            p(' '*7, '...')
     p('')
     s2 = fp.getvalue()
     return s1, s2
@@ -911,5 +902,5 @@ if __name__ == '__main__':
         fp.write(ts)
     with textopen('Server/WebDnD/messages.py', 'w') as fp:
         fp.write(py)
-    with textopen('Server/flask_socketio.pyi', 'w') as fp:
+    with textopen('Server/WebDnD/ws_types.pyi', 'w') as fp:
         fp.write(py2)

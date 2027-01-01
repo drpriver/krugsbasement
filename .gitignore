@@ -17,7 +17,7 @@ tags
 Server/WebDnD/messages.py
 Generated
 appconfig.py
-flask_socketio.pyi
+Server/WebDnD/ws_types.pyi
 private.mak
 Private
 Decls

@@ -1,9 +1,10 @@
 --prefer-binary
 flask
-flask-socketio
-eventlet
+simple-websocket
+gevent
+gunicorn
 wtforms
 flask-wtf
-git+https://github.com/maxcountryman/flask-login.git#egg=Flask-Login
+flask-login>=0.6.3
 email-validator
-pydndc
+pydndc>=0.29.3

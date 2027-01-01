@@ -1,5 +1,5 @@
 //
-// Copyright © 2021-2026, David Priver <david@davidpriver.com>
+// Copyright © 2021-2027, David Priver <david@davidpriver.com>
 //
 
 (function():void{
@@ -7,11 +7,9 @@ function onconnect():void{
     clear_disconnected();
     EMIT(FromClient.JOIN, window.location.pathname);
     // Spreadsheet relies on synchronization, so don't emit those.
-    if(SOCKET.sendBuffer)
-        SOCKET.sendBuffer = SOCKET.sendBuffer.filter(function(el:any):boolean{
-            if(el.type != 2) return true;
-            return el.data[0] != FromClient.SPREADSHEET;
-        });
+    SOCKET.filterBuffered(function(msg:any[]):boolean{
+        return msg[0] != FromClient.SPREADSHEET;
+    });
     // Flush the buffer here so that the post-join gives us
     // our own objects.
     SOCKET.emitBuffered();
@@ -33,20 +31,8 @@ function set_disconnected():void{
     const d = by_id('disconnect')!;
     if(d) d.style.display = 'initial';
 }
-SOCKET.on('disconnect', function(reason:string):void{
-    switch(reason){
-        case 'io server disconnect':
-        case 'io client disconnect':
-            // I want to set a different message
-            // in the future.
-            set_disconnected();
-            break;
-        case 'ping timeout':
-        case 'transport close':
-        case 'transport error':
-            set_disconnected();
-            break;
-    }
+SOCKET.on('disconnect', function():void{
+    set_disconnected();
 });
 }());
 const IS_FIREFOX = window.navigator.userAgent.search('Firefox') !== -1;

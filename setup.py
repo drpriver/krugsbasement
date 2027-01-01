@@ -2,8 +2,14 @@ from setuptools import setup #type: ignore
 
 install_requires = [
     'flask',
-    'flask-socketio',
-    'eventlet',
+    'simple-websocket',
+    'gevent',
+    'gunicorn',
+    'wtforms',
+    'flask-wtf',
+    'flask-login>=0.6.3',
+    'email-validator',
+    'pydndc>=0.29.3',
 ]
 
 setup(
@@ -13,4 +19,3 @@ setup(
     packages=['WebDnD',],
     install_requires=install_requires,
 )
-

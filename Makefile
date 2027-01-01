@@ -111,6 +111,8 @@ Generated/client.js: $(TSFILES) | Generated node_modules
 	$(TSC) $^ $(TSCFLAGS) --outFile $@
 Generated/client.min.js: Generated/client.js Makefile | Generated node_modules
 	$(TERSER) $< -o $@ --enclose --mangle
+Generated/conn.js: WebClient/conn.ts | Generated node_modules
+	$(TSC) $< $(TSCFLAGS) --outFile $@
 Generated/demo.js: WebClient/demo.ts Generated/messages.ts | Generated node_modules
 	$(TSC) $^ $(TSCFLAGS) --outFile $@
 
@@ -123,7 +125,7 @@ appconfig.py:
 run: Generated/dungeon.html Generated/demo.html Server/WebDnD/messages.py Generated/favicon.ico | appconfig.py serv_venv
 	$(SERVPY) -m Server.WebDnD.app
 
-Generated/dungeon.html: WebClient/client.dnd | Depends/Generated Generated dev_venv
+Generated/dungeon.html: WebClient/client.dnd Generated/conn.js | Depends/Generated Generated dev_venv
 	$(DEVPY) -m pydndc $< --output $@ --depends-path Depends/$@.dep --strip-spaces
 Generated/demo.html: WebClient/demo.dnd Generated/demo.js Generated/client.js WebClient/dungeon.css | Depends/Generated dev_venv
 	$(DEVPY) -m pydndc $< --output $@ --depends-path Depends/$@.dep --strip-spaces
@@ -142,7 +144,7 @@ Generated/%.js: WebSite/%.js
 Generated/favicon.ico: WebSite/favicon.ico
 	$(CP) $< $@
 
-Generated/messages.ts Server/WebDnD/messages.py Server/flask_socketio.pyi: types.shared Scripts/make_enums.py | Generated dev_venv
+Generated/messages.ts Server/WebDnD/messages.py Server/WebDnD/ws_types.pyi: types.shared Scripts/make_enums.py | Generated dev_venv
 	$(DEVPY) Scripts/make_enums.py
 
 PACKEDFILES=\
@@ -180,9 +182,9 @@ WEBDNDFILES=\
 	    Server/WebDnD/sheet_model.py \
 	    Server/WebDnD/calendars.py \
 	    Server/WebDnD/clocks.py \
+	    Server/WebDnD/ws.py \
 
 JSFILES=\
-	WebClient/socket.io.js \
 	Generated/client.js \
 	Generated/client.min.js \
 	WebClient/dungeon.css
@@ -211,8 +213,8 @@ tags: WebClient/*.ts Scripts/tag_ts.py types.shared | dev_venv
 	$(DEVPY) -m Scripts.tag_ts
 
 .PHONY: mypy
-mypy: Server/flask_socketio.pyi Server/WebDnD/messages.py | dev_venv
-	$(DEVPY) -m mypy -p Server.WebDnD.app
+mypy: Server/WebDnD/ws_types.pyi Server/WebDnD/messages.py | dev_venv
+	$(DEVPY) -m mypy -p Server.WebDnD.app -m Server.WebDnD.ws
 
 Generated/subwindowdefs.ts Generated/dialogdefs.ts \
 Generated/dungeon.temp.html: WebClient/dungeon.dnd | Generated dev_venv

@@ -1,5 +1,5 @@
 #
-# Copyright © 2021-2026, David Priver <david@davidpriver.com>
+# Copyright © 2021-2027, David Priver <david@davidpriver.com>
 #
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from urllib.parse import urlencode, urlparse
 
 from flask import Flask, jsonify, request, Response, send_from_directory, session, abort
 import flask
-from flask_socketio import SocketIO, emit, join_room, disconnect
+from .ws import WSServer, emit, join_room, disconnect, current_sid
 from flask_login import LoginManager, current_user, login_user, logout_user, login_required
 import markupsafe
 
@@ -48,9 +48,9 @@ app.config['REMEMBER_COOKIE_SECURE'] = not appconfig.DEV
 app.config['SESSION_COOKIE_SECURE'] = not appconfig.DEV
 app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 if appconfig.DEV:
-    socketio = SocketIO(app, logger=False)
+    ws = WSServer(app)
 else:
-    socketio = SocketIO(app, logger=False, cors_allowed_origins="https://krugsbasement.com")
+    ws = WSServer(app, allowed_origins={"https://krugsbasement.com"})
 
 login = LoginManager(app)
 login.login_view = 'login_page'
@@ -312,17 +312,17 @@ def post_settings() -> Any:
         settings.set_global(current_user.userid, k, v)
     return {}
 
-@socketio.on(FromClient.STORE_LOCAL_SETTING)
+@ws.on(FromClient.STORE_LOCAL_SETTING)
 @validated
 def store_campaign_setting(data: LocalSetting) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     userid = current_user.userid
     if campaign is None:
         return
-    logging.info('sid: %r storing campaign setting for %r: %r', request.sid, current_user, data[:2]) # type: ignore
+    logging.info('sid: %r storing campaign setting for %r: %r', current_sid(), current_user, data[:2])
     settings.set_local(userid, campaign, *data)
     if data[0] == 'chat' and data[1] == 'name':
-        emit(ToClient.USER_RENAME, [userid, json.loads(data[2])], to=str(campaign), broadcast=True) # type: ignore
+        emit(ToClient.USER_RENAME, (userid, json.loads(data[2])), to=str(campaign))
 
 
 @app.route('/home', methods=['GET','POST'])
@@ -395,38 +395,38 @@ def home() -> Any:
     return html
 
 
-@socketio.on(FromClient.CHAT_STRUCTURED_INPUT)
+@ws.on(FromClient.CHAT_STRUCTURED_INPUT)
 @validated
 def chat_structured_input(data:ChatCommandMessage)->None:
     assert current_user.is_authenticated
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     responses = chat.handle_structured_input(current_user.userid, campaign, data['chatname'], data['commands'], private=False)
     if responses:
-        emit(ToClient.CHAT_STRUCTURED_MSG, responses, broadcast=True, to=str(campaign))
+        emit(ToClient.CHAT_STRUCTURED_MSG, responses, to=str(campaign))
 
-@socketio.on(FromClient.CHAT_TEST_STRUCTURED_INPUT)
+@ws.on(FromClient.CHAT_TEST_STRUCTURED_INPUT)
 @validated
 def chat_test_structured_input(data:ChatCommandMessage)->None:
     assert current_user.is_authenticated
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if not data:
         return
     responses = chat.handle_structured_input(current_user.userid, campaign, data['chatname'], data['commands'], private=True)
     emit(ToClient.CHAT_TEST_STRUCTURED_RESPONSE, responses)
 
-@socketio.on(FromClient.CHAT_DM)
+@ws.on(FromClient.CHAT_DM)
 @validated
 def chat_dm(data:ChatDirectCommandMessage) -> None:
     send_direct_message(data, data['to'])
 
-@socketio.on(FromClient.CLANKERS_REPLY)
+@ws.on(FromClient.CLANKERS_REPLY)
 @validated
 def clankers_reply(data:ChatCommandMessage) -> None:
     send_direct_message(data, DirectPeer.CLANKERS, reply=True)
 
 def send_direct_message(data:ChatCommandMessage|ChatDirectCommandMessage, peer:int, reply:bool=False) -> None:
     assert current_user.is_authenticated
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     owner = current_user.userid
     clankers = peer == DirectPeer.CLANKERS
     recipient = owner if clankers else peer
@@ -450,34 +450,36 @@ def get_sids_of_user_for_campaign(campaign:int, userid:int) -> list[str]:
 
 sid_to_campaign = {} # type: dict[str, int]
 user_id_to_sids = {} # type: dict[int, list[str]]
-def get_campaign(req:'flask.Request') -> int:
-    return sid_to_campaign[req.sid] # type: ignore
+def get_campaign() -> int:
+    return sid_to_campaign[current_sid()]
 
-def record_campaign(req:'flask.Request', campaign:int) -> None:
-    sid_to_campaign[req.sid] = campaign # type: ignore
+def record_campaign(campaign:int) -> None:
+    sid = current_sid()
+    sid_to_campaign[sid] = campaign
     if current_user.is_authenticated:
         if current_user.userid not in user_id_to_sids:
             user_id_to_sids[current_user.userid] = []
-        user_id_to_sids[current_user.userid].append(req.sid) # type: ignore
+        user_id_to_sids[current_user.userid].append(sid)
 
-@socketio.on('connect')
+@ws.on('connect')
 def handle_connection() -> None:
     emit(ToClient.API_VERSION, Api.VERSION)
 
-@socketio.on('disconnect')
+@ws.on('disconnect')
 def handle_disconnect() -> None:
-    if request.sid in sid_to_campaign: # type: ignore
-        del sid_to_campaign[request.sid] # type: ignore
+    sid = current_sid()
+    if sid in sid_to_campaign:
+        del sid_to_campaign[sid]
     if current_user.is_authenticated:
         id = current_user.userid
         try:
-            user_id_to_sids[id].remove(request.sid) # type: ignore
+            user_id_to_sids[id].remove(sid)
             if not user_id_to_sids[id]:
                 del user_id_to_sids[id]
         except Exception:
             pass
 
-@socketio.on(FromClient.JOIN)
+@ws.on(FromClient.JOIN)
 @validated
 def join(room:str) -> None:
     parts = room.split('/')
@@ -500,18 +502,18 @@ def join(room:str) -> None:
         may_access = True
     if not may_access:
         return disconnect()
-    record_campaign(request, campaignid)
+    record_campaign(campaignid)
     logging.info("%r joining room (campaignid): %r, %r", current_user, room, campaignid);
     join_room(str(campaignid))
     # chat.create_chat(room)
     canvas.create_maps(campaignid)
     # notes.create_notes_for_room(room)
 
-@socketio.on(FromClient.POST_JOIN)
+@ws.on(FromClient.POST_JOIN)
 # @validated # XXX: somehow we can get a 0 here, which is not a valid ui mode.
 def post_join(mode:UiMode) -> None:
     mode = try_validate('UiMode', mode, UiMode.NORMAL)
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     session_id = db.get_and_increment_campaign_session_id(campaign)
     emit(ToClient.SESSION_ID, session_id)
     if mode == UiMode.NORMAL:
@@ -548,70 +550,70 @@ def post_join(mode:UiMode) -> None:
     if url:
         emit(ToClient.METADATA, [MetadataType.HOMEPAGE, url]) # type: ignore
 
-@socketio.on(FromClient.CANVAS_CREATE_OBJECTS)
+@ws.on(FromClient.CANVAS_CREATE_OBJECTS)
 @validated
 def handle_canvas_create(data:list[CreateObjectsMessage]) -> None:
     # dlog('data: %r', data)
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     response = canvas.handle_create(campaign, data)
     if response:
-        emit(ToClient.CANVAS_CREATE_OBJECTS, response, broadcast=True, include_self=False, to=str(campaign))
+        emit(ToClient.CANVAS_CREATE_OBJECTS, response, include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_DELETE)
+@ws.on(FromClient.CANVAS_DELETE)
 @validated
 def handle_canvas_delete(data:CanvasDeleteMessage) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     response = canvas.handle_delete(campaign, data)
     if response:
-        emit(ToClient.CANVAS_DELETE, response, broadcast=True, include_self=False, to=str(campaign))
+        emit(ToClient.CANVAS_DELETE, response, include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_UPDATE)
+@ws.on(FromClient.CANVAS_UPDATE)
 @validated
 def handle_canvas_update(data:CanvasUpdateMessage) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     response = canvas.handle_update(campaign, data)
     if response:
-        emit(ToClient.CANVAS_UPDATE, response, broadcast=True, include_self=False, to=str(campaign))
+        emit(ToClient.CANVAS_UPDATE, response, include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_GATHER)
+@ws.on(FromClient.CANVAS_GATHER)
 @validated
 def canvas_gather(where:GatherMessage) -> None:
-    campaign = get_campaign(request)
-    emit(ToClient.CANVAS_GATHER, where, broadcast=True, to=str(campaign))
+    campaign = get_campaign()
+    emit(ToClient.CANVAS_GATHER, where, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_BATTLE)
+@ws.on(FromClient.CANVAS_BATTLE)
 @validated
 def canvas_battle(where:GatherMessage) -> None:
-    campaign = get_campaign(request)
-    emit(ToClient.CANVAS_BATTLE, where, broadcast=True, to=str(campaign))
+    campaign = get_campaign()
+    emit(ToClient.CANVAS_BATTLE, where, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_DUNGEON_MODE)
+@ws.on(FromClient.CANVAS_DUNGEON_MODE)
 def canvas_dungeon_mode() -> None:
-    campaign = get_campaign(request)
-    emit(ToClient.CANVAS_DUNGEON_MODE, broadcast=True, to=str(campaign))
+    campaign = get_campaign()
+    emit(ToClient.CANVAS_DUNGEON_MODE, to=str(campaign))
 
 
-@socketio.on(FromClient.CANVAS_CREATE_MAP)
+@ws.on(FromClient.CANVAS_CREATE_MAP)
 @validated
 def canvas_create_map(data:int) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if canvas.create_map(campaign, data):
-        emit(ToClient.CANVAS_CREATE_MAP, data, broadcast=True, include_self=False, to=str(campaign))
+        emit(ToClient.CANVAS_CREATE_MAP, data, include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_PING)
+@ws.on(FromClient.CANVAS_PING)
 @validated
 def canvas_ping(data:PingMessage) -> None:
-    campaign = get_campaign(request)
-    emit(ToClient.CANVAS_PING, data, broadcast=True, include_self=True, to=str(campaign))
+    campaign = get_campaign()
+    emit(ToClient.CANVAS_PING, data, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_NAME_MAP)
+@ws.on(FromClient.CANVAS_NAME_MAP)
 @validated
 def canvas_name_map(data:NameMapMessage) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if canvas.name_map(campaign, **data):
-        emit(ToClient.CANVAS_NAME_MAP, data, broadcast=True, include_self=False, to=str(campaign))
+        emit(ToClient.CANVAS_NAME_MAP, data, include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_NEW_MAP_REQUEST)
+@ws.on(FromClient.CANVAS_NEW_MAP_REQUEST)
 @validated
 def new_map_request(data:NewMapRequest) -> None:
     map_name:str = data['name']
@@ -621,158 +623,158 @@ def new_map_request(data:NewMapRequest) -> None:
     bg_color = data['bg_color']
     parent = data['parent']
     dlog('data: %r', data)
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     new_map_id = canvas.new_map_request(campaign, map_name, grid_type, flags, grid_color, bg_color, parent)
     if new_map_id is None:
         return
     logging.info('new map: %r for campaign %r, with name: %r', new_map_id, campaign, map_name)
-    emit(ToClient.CANVAS_CREATE_MAP, new_map_id, broadcast=True, include_self=True, to=str(campaign))
-    emit(ToClient.CANVAS_NAME_MAP, {'map_id':new_map_id, 'map_name':map_name}, broadcast=True, include_self=True, to=str(campaign))
-    emit(ToClient.CANVAS_GRID_TYPE, {'map_id':new_map_id, 'grid_type':grid_type}, broadcast=True, include_self=True, to=str(campaign))
-    emit(ToClient.CANVAS_GRID_NUMBERED, {'map_id':new_map_id, 'numbered':flags}, broadcast=True, include_self=True, to=str(campaign))
-    emit(ToClient.CANVAS_GRID_COLOR, {'map_id':new_map_id, 'color':grid_color}, broadcast=True, include_self=True, to=str(campaign))
-    emit(ToClient.CANVAS_BG_COLOR, {'map_id':new_map_id, 'color':bg_color}, broadcast=True, include_self=True, to=str(campaign))
-    emit(ToClient.CANVAS_PARENT, {'map_id':new_map_id, 'parent':parent}, broadcast=True, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_CREATE_MAP, new_map_id, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_NAME_MAP, {'map_id':new_map_id, 'map_name':map_name}, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_GRID_TYPE, {'map_id':new_map_id, 'grid_type':grid_type}, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_GRID_NUMBERED, {'map_id':new_map_id, 'numbered':flags}, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_GRID_COLOR, {'map_id':new_map_id, 'color':grid_color}, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_BG_COLOR, {'map_id':new_map_id, 'color':bg_color}, include_self=True, to=str(campaign))
+    emit(ToClient.CANVAS_PARENT, {'map_id':new_map_id, 'parent':parent}, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_GRID_TYPE)
+@ws.on(FromClient.CANVAS_GRID_TYPE)
 @validated
 def change_grid_type(data:CanvasGridTypeMsg) -> None:
     map_id = data['map_id']
     gt = data['grid_type']
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     logging.info('Changing grid type to %r for map %r in campaign %r', gt, map_id, campaign)
     if canvas.change_grid_type(campaign, map_id, gt):
-        emit(ToClient.CANVAS_GRID_TYPE, {'map_id':map_id, 'grid_type':gt}, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CANVAS_GRID_TYPE, {'map_id':map_id, 'grid_type':gt}, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_GRID_COLOR)
+@ws.on(FromClient.CANVAS_GRID_COLOR)
 @validated
 def change_grid_color(data:CanvasColorMsg) -> None:
     map_id = data['map_id']
     grid_color = data['color']
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     logging.info('Changing grid color to %r for map %r in campaign %r', grid_color, map_id, campaign)
     if canvas.change_grid_color(campaign, map_id, grid_color):
-        emit(ToClient.CANVAS_GRID_COLOR, {'map_id':map_id, 'color':grid_color}, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CANVAS_GRID_COLOR, {'map_id':map_id, 'color':grid_color}, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_BG_COLOR)
+@ws.on(FromClient.CANVAS_BG_COLOR)
 @validated
 def change_bg_color(data:CanvasColorMsg) -> None:
     map_id = data['map_id']
     bg_color = data['color']
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     dlog('Changing bg color to %r for map %r in campaign %r', bg_color, map_id, campaign)
     if canvas.change_bg_color(campaign, map_id, bg_color):
-        emit(ToClient.CANVAS_BG_COLOR, {'map_id':map_id, 'color':bg_color}, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CANVAS_BG_COLOR, {'map_id':map_id, 'color':bg_color}, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CANVAS_PARENT)
+@ws.on(FromClient.CANVAS_PARENT)
 @validated
 def change_parent(data:CanvasParentMsg) -> None:
     map_id = data['map_id']
     parent = data['parent']
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     dlog('Changing parent to %r for map %r in campaign %r', parent, map_id, campaign)
     if canvas.set_parent(campaign, map_id, parent):
-        emit(ToClient.CANVAS_PARENT, data, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CANVAS_PARENT, data, include_self=True, to=str(campaign))
 
 
 # FIXME: wrong name, sets flags, not numbered
-@socketio.on(FromClient.CANVAS_GRID_NUMBERED)
+@ws.on(FromClient.CANVAS_GRID_NUMBERED)
 @validated
 def change_grid_flags(data:CanvasGridNumberedMsg) -> None:
     map_id = data['map_id']
     flags = data['numbered']
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if canvas.set_flags(campaign, map_id, flags):
-        emit(ToClient.CANVAS_GRID_NUMBERED, {'map_id':map_id, 'numbered':flags}, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CANVAS_GRID_NUMBERED, {'map_id':map_id, 'numbered':flags}, include_self=True, to=str(campaign))
 
 
-@socketio.on(FromClient.CANVAS_DELETE_MAP_REQUEST)
+@ws.on(FromClient.CANVAS_DELETE_MAP_REQUEST)
 @validated
 def delete_map_request(map_id:int) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     logging.info('delete map: %r for campaign %r', map_id, campaign)
     was_deleted = canvas.delete_map(campaign, map_id)
     if was_deleted:
-        emit(ToClient.CANVAS_DELETE_MAP, map_id, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CANVAS_DELETE_MAP, map_id, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.GET_NOTE)
+@ws.on(FromClient.GET_NOTE)
 @validated
 def note_get(note_id: int) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     note = notes.get_note(campaign, note_id)
     if note is not None:
         emit(ToClient.GOT_NOTE, note)
     # return notes.get_note(campaign, note_id)
 
-@socketio.on(FromClient.NOTE_SHOW)
+@ws.on(FromClient.NOTE_SHOW)
 @validated
 def show_note(note_id:int) -> None:
     dlog('wtf %r', note_id)
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if notes.get_note(campaign, note_id) is None:
         return
-    emit(ToClient.NOTE_SHOW, note_id, broadcast=True, include_self=True, to=str(campaign))
+    emit(ToClient.NOTE_SHOW, note_id, include_self=True, to=str(campaign))
 
 
-@socketio.on(FromClient.NEW_NOTE_REQUEST)
+@ws.on(FromClient.NEW_NOTE_REQUEST)
 @validated
 def new_note_request(parent:int) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     note_id, parent = notes.new_note_request(campaign, parent)
     msg:NewNoteMsg = {'note_id':note_id, 'parent':parent}
     logging.info('new note: %r for campaign %r', msg, campaign)
-    emit(ToClient.NEW_NOTE, msg, broadcast=True, include_self=False, to=str(campaign))
+    emit(ToClient.NEW_NOTE, msg, include_self=False, to=str(campaign))
     emit(ToClient.NEW_NOTE_RESPONSE, msg)
     # return note_id
 
-@socketio.on(FromClient.NOTE_UPDATE_TITLE)
+@ws.on(FromClient.NOTE_UPDATE_TITLE)
 @validated
 def note_update_title(data:NoteUpdateTitle) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if not notes.note_update_title(campaign, data['note_id'], data['title']):
         return
     dlog('Updating note title. Note: %r. Room: %r. Title: %r', data['note_id'], campaign, data['title'])
-    emit(ToClient.NOTE_UPDATE_TITLE, data, broadcast=True, include_self=False, to=str(campaign))
-    # emit(ToClient.NOTE_DIRTY, data['note_id'], broadcast=True, include_self=False, to=str(campaign))
+    emit(ToClient.NOTE_UPDATE_TITLE, data, include_self=False, to=str(campaign))
+    # emit(ToClient.NOTE_DIRTY, data['note_id'], include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.NOTE_PARENT)
+@ws.on(FromClient.NOTE_PARENT)
 @validated
 def note_update_parent(data:NoteParentMsg) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if not notes.note_update_parent(campaign, data['note_id'], data['parent']):
         return
     dlog('Updating note parent. Note: %r. Room: %r. parent: %r', data['note_id'], campaign, data['parent'])
-    emit(ToClient.NOTE_PARENT, data, broadcast=True, include_self=False, to=str(campaign))
+    emit(ToClient.NOTE_PARENT, data, include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.NOTE_UPDATE_BODY)
+@ws.on(FromClient.NOTE_UPDATE_BODY)
 @validated
 def note_update_body(data:NoteUpdateBody) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     dlog('Updating note body. Note: %r. Room: %r', data['note_id'], campaign)
     if not notes.note_update_body(campaign, data['note_id'], data['body']):
         return
-    emit(ToClient.NOTE_DIRTY, data['note_id'], broadcast=True, include_self=False, to=str(campaign))
+    emit(ToClient.NOTE_DIRTY, data['note_id'], include_self=False, to=str(campaign))
 
-@socketio.on(FromClient.DELETE_NOTE_REQUEST)
+@ws.on(FromClient.DELETE_NOTE_REQUEST)
 @validated
 def note_delete(note_id:int) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     logging.info('delete note: %r for campaign %r', note_id, campaign)
     if not notes.note_delete(campaign, note_id):
         return
-    emit(ToClient.NOTE_DELETE, note_id, broadcast=True, include_self=True, to=str(campaign))
+    emit(ToClient.NOTE_DELETE, note_id, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.RETRIEVE_ROLL_TABLES)
+@ws.on(FromClient.RETRIEVE_ROLL_TABLES)
 def retrieve_roll_tables() -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     logging.info('retrieving roll tables for campaign %r', campaign)
     tables = chat.get_both_tables(current_user.userid, campaign)
     dlog('tables: %r', tables)
     emit(ToClient.ROLL_TABLES, tables)
 
-@socketio.on(FromClient.GET_ROLL_TABLE_NAMES)
+@ws.on(FromClient.GET_ROLL_TABLE_NAMES)
 def get_roll_table_names() -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     dlog('Getting roll table names for campaign %r', campaign)
     sh, pr = chat.get_both_tables(current_user.userid, campaign)
     names: RollTableNames = {'shared':[], 'private':[]}
@@ -782,45 +784,45 @@ def get_roll_table_names() -> None:
         names['private'].append(p['name'])
     emit(ToClient.ROLL_TABLE_NAMES, names)
 
-@socketio.on(FromClient.UPDATE_ROLL_TABLES)
+@ws.on(FromClient.UPDATE_ROLL_TABLES)
 @validated
 def update_roll_tables(tables:RollTables) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     logging.info('Setting roll tables for campaign %r', campaign)
     # logging.info('%r', tables);
     if not chat.update_roll_tables(current_user.userid, campaign, tables):
         return
 
-@socketio.on(FromClient.SPREADSHEET)
+@ws.on(FromClient.SPREADSHEET)
 @validated
 def spreadsheet(msg:SpreadSheetMsg) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     dlog("msg: %r", msg);
     response = sheets.handle(campaign, msg)
     if response is not None:
-        emit(ToClient.SPREADSHEET, response, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.SPREADSHEET, response, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CALENDAR)
+@ws.on(FromClient.CALENDAR)
 @validated
 def calendar(msg:CalendarMsg) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     # dlog("msg: %r", msg);
     response = calendars.handle(campaign, msg)
     if response is not None:
-        emit(ToClient.CALENDAR, response, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CALENDAR, response, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.CLOCK)
+@ws.on(FromClient.CLOCK)
 @validated
 def clock(msg:ClockMsg) -> None:
-    campaign = get_campaign(request)
+    campaign = get_campaign()
     if msg['type'] == ClockMsgType.NEW or msg['type'] == ClockMsgType.EDIT:
         if msg['hidinguser']:
             msg['hidinguser'] = current_user.userid
     response = clocks.handle(campaign, msg)
     if response is not None:
-        emit(ToClient.CLOCK, response, broadcast=True, include_self=True, to=str(campaign))
+        emit(ToClient.CLOCK, response, include_self=True, to=str(campaign))
 
-@socketio.on(FromClient.METADATA)
+@ws.on(FromClient.METADATA)
 @validated
 def campaign_metadata(msg:MetadataMsg) -> None:
     if msg[0] == MetadataType.HOMEPAGE:
@@ -828,9 +830,9 @@ def campaign_metadata(msg:MetadataMsg) -> None:
         if url is None:
             return
         msg = (MetadataType.HOMEPAGE, url)
-        campaign = get_campaign(request)
+        campaign = get_campaign()
         db.store_campaign_kv(campaign, 'homepage', url)
-        emit(ToClient.METADATA, msg, to=str(campaign), broadcast=True, include_self=True)
+        emit(ToClient.METADATA, msg, to=str(campaign), include_self=True)
         return
 
 def normalize_campaign_homepage_url(url:str) -> str | None:
@@ -1057,10 +1059,6 @@ if appconfig.DEV:
     def get_doc_index() -> Any:
         return r('index.html')
 
-    @app.route('/js/socket.io.js')
-    def get_socket_io() -> Any:
-        return send_from_directory('WebClient', 'socket.io.js')
-
     @app.route('/js/client.js')
     def get_client() -> Any:
         return Response(r('client.js'), mimetype='application/javascript')
@@ -1073,9 +1071,9 @@ if appconfig.DEV:
     def get_css() -> Any:
         return Response(r('dungeon.css'), mimetype='text/css')
 
-    @socketio.on(FromClient.DEBUG)
+    @ws.on(FromClient.DEBUG)
     def log_debug(msg:str) -> None:
-        campaign = get_campaign(request)
+        campaign = get_campaign()
         logging.info('campaign: %r - %r', campaign, msg)
         response: ChatPlainMsg = (Msg.PLAIN, '', str(msg))
         emit(ToClient.CHAT_STRUCTURED_MSG, [response])
@@ -1084,26 +1082,21 @@ if appconfig.DEV:
     def kill() -> Any:
         raise SystemExit(0)
 else:
-    @socketio.on(FromClient.DEBUG)
+    @ws.on(FromClient.DEBUG)
     def log_debug(msg:str) -> None:
         return
 
 _last_log_num = 0
 def log_connections() -> None:
-    server = socketio.server
-    manager = server.manager
     global _last_log_num
-    if '/' not in manager.rooms:
-        if _last_log_num == 0:
-            return
-        _last_log_num = 0
-        logging.info('No users are connected')
-        return
-    nsids = len(manager.rooms['/'][None])
+    nsids = ws.active_connections
     if nsids == _last_log_num:
         return
     _last_log_num = nsids
-    logging.info('Active connections: %r', nsids)
+    if nsids == 0:
+        logging.info('No users are connected')
+    else:
+        logging.info('Active connections: %r', nsids)
 rt = RepeatTimer(600, log_connections)
 rt.start()
 
@@ -1115,6 +1108,6 @@ rt2.start()
 if __name__ == '__main__':
     port = getattr(appconfig, 'PORT', 5000)
     if appconfig.DEV:
-        socketio.run(app, host="0.0.0.0", port=port)
+        ws.run(app, host="0.0.0.0", port=port)
     else:
-        socketio.run(app, port=port)
+        ws.run(app, port=port)
