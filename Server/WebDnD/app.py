@@ -385,6 +385,9 @@ def home() -> Any:
     else:
         your_campaigns.hide = True
     welcome.append_child(f'Welcome {name}, this is your home.')
+    if current_user.is_admin and 'admin_panel' in app.view_functions:
+        panel_url = markupsafe.escape(flask.url_for('admin_panel'))
+        welcome.make_child(pydndc.NodeType.RAW).append_child(f'<p><a href="{panel_url}">Admin Panel</a>')
     create.children[0].children[1].header = form.hidden_tag()
     html = ctx.render()
     tend = time.time()
